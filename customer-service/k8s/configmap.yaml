@@ -1,0 +1,20 @@
+# Non-secret configuration for Customer Service.
+# DB_HOST should point to the Amazon RDS PostgreSQL endpoint (created later with Terraform).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: customer-service-config
+  namespace: banking
+  labels:
+    app.kubernetes.io/name: customer-service
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: banking-microservices
+data:
+  DB_HOST: "customer-db.example.internal"   # replace with RDS endpoint
+  DB_PORT: "5432"
+  DB_NAME: "customerdb"
+  DB_URL_PARAMS: "?sslmode=require"         # enforce TLS to the database
+  DB_POOL_MAX_SIZE: "10"
+  DB_POOL_MIN_IDLE: "2"
+  APP_LOG_LEVEL: "INFO"
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: "ecs"  # JSON logs for CloudWatch / OpenSearch

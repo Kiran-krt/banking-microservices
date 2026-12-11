@@ -1,0 +1,20 @@
+# Internal (ClusterIP) service: reachable only inside the cluster.
+# External traffic enters through the Ingress (AWS ALB).
+apiVersion: v1
+kind: Service
+metadata:
+  name: customer-service
+  namespace: banking
+  labels:
+    app.kubernetes.io/name: customer-service
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: banking-microservices
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: customer-service
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

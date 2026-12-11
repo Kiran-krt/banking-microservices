@@ -1,0 +1,25 @@
+# Test profile: in-memory H2 database in PostgreSQL compatibility mode + test-only API users.
+# These credentials exist only for automated tests and are not used anywhere else.
+spring:
+  datasource:
+    url: jdbc:h2:mem:accountdb;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+
+app:
+  security:
+    admin-username: test-admin
+    admin-password: test-admin-password-123
+    reader-username: test-reader
+    reader-password: test-reader-password-123
+  cors:
+    allowed-origins: http://localhost:5173
+  customer-service:
+    base-url: http://customer-service.test
+    username: test-customer-reader
+    password: test-customer-reader-password
+
+logging:
+  level:
+    com.banking.account: DEBUG

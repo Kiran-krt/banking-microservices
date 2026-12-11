@@ -1,0 +1,41 @@
+# Build output
+target/
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# Secrets - never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.kubeconfig
+kubeconfig*
+
+# Frontend
+node_modules/
+dist/
+coverage/
+reports/
+.npm-cache/
+*.tsbuildinfo
+image-uri.txt
+previous-revision.txt
+
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+*.log

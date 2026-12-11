@@ -1,0 +1,50 @@
+# Zero-trust network rules for Customer Service pods.
+# Requires network policy enforcement on EKS (VPC CNI with enableNetworkPolicy=true, or Calico).
+#
+# Ingress allowed: port 8080 from (a) pods in the "banking" namespace and
+#                  (b) the VPC CIDR, which is where the ALB (target-type ip) and kubelet probes come from.
+# Egress allowed:  DNS to kube-system, and PostgreSQL (5432) to the database subnets only.
+# Replace the example CIDRs with your real VPC / RDS subnet CIDRs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: customer-service
+  namespace: banking
+  labels:
+    app.kubernetes.io/name: customer-service
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: banking-microservices
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: customer-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector: {}               # any pod in the banking namespace
+        - ipBlock:
+            cidr: 10.0.0.0/16           # VPC CIDR (ALB + health checks)
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 10.0.100.0/22         # database (RDS) subnets
+      ports:
+        - protocol: TCP
+          port: 5432

@@ -1,0 +1,250 @@
+// =============================================================================
+// Frontend CI/CD pipeline (Jenkins declarative)
+//
+// This is a SEPARATE pipeline from customer-service/Jenkinsfile, so the backend stages are
+// untouched. Create a second Multibranch Pipeline job with Script Path = frontend/Jenkinsfile.
+// Optional: limit it to frontend changes (e.g. "Additional Behaviours > Polling ignores commits
+// in certain paths" or a "changeset 'frontend/**'" condition).
+//
+// Agent requirements (Linux): Node.js 24 + npm, Docker, AWS CLI v2, kubectl, Trivy, curl, git.
+//
+// Jenkins credentials (Manage Jenkins > Credentials) - nothing secret lives in this file:
+//   aws-jenkins-ci   AWS Credentials (ECR push + EKS access)     - same as the backend pipeline
+//   aws-account-id   Secret text (12-digit AWS account ID)       - same as the backend pipeline
+// =============================================================================
+pipeline {
+    agent { label 'linux-docker' }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timeout(time: 45, unit: 'MINUTES')
+    }
+
+    parameters {
+        booleanParam(name: 'SKIP_APPROVAL', defaultValue: false, description: 'Deploy without manual approval')
+        booleanParam(name: 'APPLY_INGRESS', defaultValue: false, description: 'Also apply k8s/ingress.yaml (billable AWS ALB)')
+    }
+
+    environment {
+        APP_DIR          = 'frontend'
+        AWS_REGION       = 'ap-south-1'
+        EKS_CLUSTER_NAME = 'banking-eks'
+        ECR_REPOSITORY   = 'banking/frontend'
+        K8S_NAMESPACE    = 'banking'
+        LOCAL_IMAGE      = 'banking-frontend'
+        CI               = 'true'
+        NPM_CONFIG_CACHE = "${WORKSPACE}/.npm-cache"
+        // env.DEPLOYED is set at runtime (variables declared here are read-only)
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    env.GIT_SHORT = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                    env.IMAGE_TAG = "${env.BUILD_NUMBER}-${env.GIT_SHORT}"
+                }
+                echo "Building frontend tag ${env.IMAGE_TAG}"
+                sh 'node --version && npm --version'
+            }
+        }
+
+        stage('Install Dependencies') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh 'npm ci --no-audit --no-fund'
+                    // Fail on known high/critical vulnerabilities in production dependencies
+                    sh 'npm audit --omit=dev --audit-level=high'
+                }
+            }
+        }
+
+        stage('TypeScript Check') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh 'npm run typecheck'
+                }
+            }
+        }
+
+        stage('ESLint') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh 'npm run lint'
+                }
+            }
+        }
+
+        stage('Unit & Integration Tests') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh 'npx vitest run --coverage --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml'
+                }
+            }
+            post {
+                always {
+                    junit allowEmptyResults: true, testResults: "${env.APP_DIR}/reports/junit.xml"
+                }
+            }
+        }
+
+        stage('Frontend Build') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh 'npm run build'
+                    sh 'test -f dist/index.html && test -f dist/config.js'
+                    archiveArtifacts artifacts: 'dist/**', fingerprint: true
+                }
+            }
+        }
+
+        stage('Docker Build') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh '''
+                        DOCKER_BUILDKIT=1 docker build --pull \
+                            --build-arg APP_VERSION="$IMAGE_TAG" \
+                            --build-arg GIT_COMMIT="$GIT_SHORT" \
+                            -t "$LOCAL_IMAGE:$IMAGE_TAG" .
+                    '''
+                }
+            }
+        }
+
+        stage('Docker Image Scan') {
+            steps {
+                dir(env.APP_DIR) {
+                    sh '''
+                        trivy image --no-progress --exit-code 1 --ignore-unfixed \
+                            --severity HIGH,CRITICAL "$LOCAL_IMAGE:$IMAGE_TAG"
+                        trivy config --exit-code 1 --severity HIGH,CRITICAL k8s/ Dockerfile
+                    '''
+                }
+            }
+        }
+
+        stage('Push to ECR') {
+            when { branch 'main' }
+            steps {
+                withCredentials([
+                    [$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-jenkins-ci'],
+                    string(credentialsId: 'aws-account-id', variable: 'AWS_ACCOUNT_ID')
+                ]) {
+                    sh '''
+                        set -eu
+                        REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+                        # The repository must already exist (created by Terraform) - never created here
+                        aws ecr describe-repositories --region "$AWS_REGION" --repository-names "$ECR_REPOSITORY" >/dev/null
+                        aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+                        docker tag "$LOCAL_IMAGE:$IMAGE_TAG" "$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+                        docker push "$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+                        DIGEST=$(aws ecr describe-images --region "$AWS_REGION" --repository-name "$ECR_REPOSITORY" \
+                            --image-ids imageTag="$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text)
+                        echo "$REGISTRY/$ECR_REPOSITORY@$DIGEST" > image-uri.txt
+                        docker logout "$REGISTRY" || true
+                    '''
+                    script {
+                        env.IMAGE_URI = readFile('image-uri.txt').trim()
+                    }
+                    echo "Pushed ${env.IMAGE_URI}"
+                }
+            }
+        }
+
+        stage('Deploy to EKS') {
+            when { branch 'main' }
+            steps {
+                script {
+                    if (!params.SKIP_APPROVAL) {
+                        timeout(time: 30, unit: 'MINUTES') {
+                            input message: "Deploy frontend ${env.IMAGE_TAG} to EKS (${env.EKS_CLUSTER_NAME})?", ok: 'Deploy'
+                        }
+                    }
+                }
+                dir(env.APP_DIR) {
+                    withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-jenkins-ci']]) {
+                        sh '''
+                            set -eu
+                            export KUBECONFIG="$WORKSPACE/.kubeconfig-frontend"
+                            aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME" --kubeconfig "$KUBECONFIG"
+
+                            # Remember the current revision for rollback
+                            kubectl -n "$K8S_NAMESPACE" get deployment frontend \
+                                -o jsonpath='{.metadata.annotations.deployment\\.kubernetes\\.io/revision}' \
+                                > previous-revision.txt 2>/dev/null || true
+
+                            kubectl apply -f k8s/configmap.yaml
+                            sed "s#IMAGE_PLACEHOLDER#$IMAGE_URI#g" k8s/deployment.yaml | kubectl apply -f -
+                            kubectl apply -f k8s/service.yaml
+                            if [ "$APPLY_INGRESS" = "true" ]; then kubectl apply -f k8s/ingress.yaml; fi
+                            kubectl -n "$K8S_NAMESPACE" annotate deployment frontend \
+                                kubernetes.io/change-cause="deploy $IMAGE_URI" --overwrite
+                        '''
+                    }
+                    script { env.DEPLOYED = 'true' }
+                }
+            }
+        }
+
+        stage('Verify Deployment') {
+            when { branch 'main' }
+            steps {
+                withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-jenkins-ci']]) {
+                    sh '''
+                        set -eu
+                        export KUBECONFIG="$WORKSPACE/.kubeconfig-frontend"
+                        kubectl -n "$K8S_NAMESPACE" rollout status deployment/frontend --timeout=180s
+
+                        kubectl -n "$K8S_NAMESPACE" port-forward svc/frontend 18081:80 >/dev/null 2>&1 &
+                        PF_PID=$!
+                        trap 'kill $PF_PID 2>/dev/null || true' EXIT
+                        sleep 3
+                        for i in 1 2 3 4 5; do
+                            if curl -fsS http://localhost:18081/healthz >/dev/null \
+                               && curl -fsS http://localhost:18081/ | grep -q '<div id="root">' \
+                               && curl -fsS http://localhost:18081/actuator/health | grep -q '"UP"'; then
+                                echo "Frontend is serving the app and reaching Customer Service"
+                                exit 0
+                            fi
+                            echo "Not ready yet (attempt $i/5)"; sleep 6
+                        done
+                        echo "Verification failed"; exit 1
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            script {
+                if (env.DEPLOYED == 'true') {
+                    echo 'Frontend deployment failed - rolling back'
+                    dir(env.APP_DIR) {
+                        withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-jenkins-ci']]) {
+                            sh '''
+                                export KUBECONFIG="$WORKSPACE/.kubeconfig-frontend"
+                                PREV="$(cat previous-revision.txt 2>/dev/null || true)"
+                                if [ -n "$PREV" ]; then
+                                    kubectl -n "$K8S_NAMESPACE" rollout undo deployment/frontend --to-revision="$PREV"
+                                    kubectl -n "$K8S_NAMESPACE" rollout status deployment/frontend --timeout=180s
+                                else
+                                    echo "First deployment - nothing to roll back to"
+                                fi
+                            '''
+                        }
+                    }
+                } else {
+                    echo 'Failure happened before deployment - no rollback needed'
+                }
+            }
+        }
+        always {
+            sh 'rm -f "$WORKSPACE/.kubeconfig-frontend"'
+            sh 'docker rmi "$LOCAL_IMAGE:$IMAGE_TAG" >/dev/null 2>&1 || true'
+        }
+    }
+}

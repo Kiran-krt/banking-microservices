@@ -1,0 +1,12 @@
+# Namespace for all banking services.
+# Pod Security Admission "restricted" blocks privileged / root containers in this namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: banking
+  labels:
+    app.kubernetes.io/part-of: banking-microservices
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

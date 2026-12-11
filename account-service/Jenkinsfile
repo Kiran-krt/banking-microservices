@@ -1,0 +1,228 @@
+// =============================================================================
+// Account Service CI/CD pipeline (Jenkins declarative)
+//
+// Jenkins agent requirements (Linux): JDK 21, Docker, AWS CLI v2, kubectl, Trivy, curl, git.
+//
+// Jenkins credentials used (Manage Jenkins > Credentials) - nothing secret lives in this file:
+//   aws-jenkins-ci         AWS Credentials  (CI IAM user/role with ECR push + EKS access)
+//   aws-account-id         Secret text      (12-digit AWS account ID)
+//   account-db             Username/password (PostgreSQL credentials for accountdb)
+//   account-api-admin      Username/password (API admin user)
+//   account-api-reader     Username/password (API read-only user)
+//   account-customer-client Username/password (READER user of Customer Service, used for customer checks)
+//   SonarQube server named 'sonarqube' (optional, only used when RUN_SONAR = true)
+//
+// Job type: Multibranch Pipeline, Script Path = account-service/Jenkinsfile
+// Deployment stages run only on the 'main' branch, after a manual approval.
+// =============================================================================
+pipeline {
+    agent { label 'linux-docker' }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timeout(time: 60, unit: 'MINUTES')
+    }
+
+    parameters {
+        booleanParam(name: 'RUN_SONAR', defaultValue: false, description: 'Run SonarQube analysis in Code Quality stage')
+        booleanParam(name: 'SKIP_APPROVAL', defaultValue: false, description: 'Deploy without manual approval')
+    }
+
+    environment {
+        SERVICE_DIR      = 'account-service'
+        AWS_REGION       = 'ap-south-1'
+        EKS_CLUSTER_NAME = 'banking-eks'
+        ECR_REPOSITORY   = 'banking/account-service'
+        K8S_NAMESPACE    = 'banking'
+        // Note: env.DEPLOYED is set at runtime (variables declared here would be read-only)
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    env.GIT_SHORT = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
+                    env.IMAGE_TAG = "${env.BUILD_NUMBER}-${env.GIT_SHORT}"
+                }
+                echo "Building ${env.SERVICE_DIR} tag ${env.IMAGE_TAG}"
+                dir(env.SERVICE_DIR) {
+                    sh 'chmod +x mvnw scripts/*.sh'
+                }
+            }
+        }
+
+        stage('Maven Build') {
+            steps {
+                dir(env.SERVICE_DIR) {
+                    sh './mvnw -B -ntp clean compile'
+                }
+            }
+        }
+
+        stage('Unit Tests') {
+            steps {
+                dir(env.SERVICE_DIR) {
+                    sh 'scripts/test.sh unit'
+                }
+            }
+            post {
+                always {
+                    junit allowEmptyResults: true, testResults: "${env.SERVICE_DIR}/target/surefire-reports/*.xml"
+                }
+            }
+        }
+
+        stage('Code Quality') {
+            steps {
+                dir(env.SERVICE_DIR) {
+                    // Integration tests + JaCoCo coverage gate (build fails below 80% line coverage)
+                    sh './mvnw -B -ntp verify'
+                    script {
+                        if (params.RUN_SONAR) {
+                            withSonarQubeEnv('sonarqube') {
+                                sh "./mvnw -B -ntp sonar:sonar -Dsonar.projectKey=banking-account-service " +
+                                   "-Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml"
+                            }
+                            timeout(time: 10, unit: 'MINUTES') {
+                                waitForQualityGate abortPipeline: true
+                            }
+                        }
+                    }
+                }
+            }
+            post {
+                always {
+                    junit allowEmptyResults: true, testResults: "${env.SERVICE_DIR}/target/failsafe-reports/*.xml"
+                }
+            }
+        }
+
+        stage('Package') {
+            steps {
+                dir(env.SERVICE_DIR) {
+                    sh 'scripts/build.sh --skip-tests'
+                    archiveArtifacts artifacts: 'target/account-service.jar', fingerprint: true
+                }
+            }
+        }
+
+        stage('Docker Build') {
+            steps {
+                dir(env.SERVICE_DIR) {
+                    sh 'scripts/docker-build.sh "$IMAGE_TAG"'
+                }
+            }
+        }
+
+        stage('Security Scan') {
+            steps {
+                dir(env.SERVICE_DIR) {
+                    // Fail the build on fixable HIGH/CRITICAL vulnerabilities in the image
+                    sh '''
+                        trivy image --no-progress --exit-code 1 --ignore-unfixed \
+                            --severity HIGH,CRITICAL "account-service:${IMAGE_TAG}"
+                        trivy config --exit-code 1 --severity HIGH,CRITICAL k8s/ Dockerfile
+                    '''
+                }
+            }
+        }
+
+        stage('ECR Push') {
+            when { branch 'main' }
+            steps {
+                dir(env.SERVICE_DIR) {
+                    withCredentials([
+                        [$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-jenkins-ci'],
+                        string(credentialsId: 'aws-account-id', variable: 'AWS_ACCOUNT_ID')
+                    ]) {
+                        sh 'scripts/docker-push.sh "$IMAGE_TAG"'
+                    }
+                    script {
+                        env.IMAGE_URI = readFile('target/image-uri.txt').trim()
+                    }
+                    echo "Pushed ${env.IMAGE_URI}"
+                }
+            }
+        }
+
+        stage('EKS Deployment') {
+            when { branch 'main' }
+            steps {
+                script {
+                    if (!params.SKIP_APPROVAL) {
+                        timeout(time: 30, unit: 'MINUTES') {
+                            input message: "Deploy ${env.IMAGE_TAG} to EKS (${env.EKS_CLUSTER_NAME})?", ok: 'Deploy'
+                        }
+                    }
+                }
+                dir(env.SERVICE_DIR) {
+                    withCredentials([
+                        [$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-jenkins-ci'],
+                        usernamePassword(credentialsId: 'account-db',
+                                         usernameVariable: 'DB_USERNAME', passwordVariable: 'DB_PASSWORD'),
+                        usernamePassword(credentialsId: 'account-api-admin',
+                                         usernameVariable: 'API_ADMIN_USERNAME', passwordVariable: 'API_ADMIN_PASSWORD'),
+                        usernamePassword(credentialsId: 'account-api-reader',
+                                         usernameVariable: 'API_READER_USERNAME', passwordVariable: 'API_READER_PASSWORD'),
+                        usernamePassword(credentialsId: 'account-customer-client',
+                                         usernameVariable: 'CUSTOMER_SERVICE_USERNAME', passwordVariable: 'CUSTOMER_SERVICE_PASSWORD')
+                    ]) {
+                        sh '''
+                            export KUBECONFIG="$WORKSPACE/.kubeconfig"
+                            aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME" --kubeconfig "$KUBECONFIG"
+                            scripts/deploy.sh --image "$IMAGE_URI" --namespace "$K8S_NAMESPACE" --timeout 300s
+                        '''
+                    }
+                    script { env.DEPLOYED = 'true' }
+                }
+            }
+        }
+
+        stage('Health Check') {
+            when { branch 'main' }
+            steps {
+                dir(env.SERVICE_DIR) {
+                    withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-jenkins-ci']]) {
+                        sh '''
+                            export KUBECONFIG="$WORKSPACE/.kubeconfig"
+                            scripts/health-check.sh --k8s --namespace "$K8S_NAMESPACE" --retries 10 --interval 6
+                        '''
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        // Stage 11: Rollback on failure - only if this build actually changed the deployment
+        failure {
+            script {
+                if (env.DEPLOYED == 'true' || fileExists("${env.SERVICE_DIR}/target/previous-revision.txt")) {
+                    echo 'Pipeline failed after deployment started - rolling back'
+                    dir(env.SERVICE_DIR) {
+                        withCredentials([[$class: 'AmazonWebServicesCredentialsBinding', credentialsId: 'aws-jenkins-ci']]) {
+                            sh '''
+                                export KUBECONFIG="$WORKSPACE/.kubeconfig"
+                                PREV="$(cat target/previous-revision.txt 2>/dev/null || true)"
+                                if [ -n "$PREV" ]; then
+                                    scripts/rollback.sh --namespace "$K8S_NAMESPACE" --to-revision "$PREV"
+                                else
+                                    echo "First deployment - nothing to roll back to"
+                                fi
+                            '''
+                        }
+                    }
+                } else {
+                    echo 'Failure happened before deployment - no rollback needed'
+                }
+            }
+        }
+        always {
+            sh 'rm -f "$WORKSPACE/.kubeconfig"'
+            sh 'docker rmi "account-service:${IMAGE_TAG}" >/dev/null 2>&1 || true'
+        }
+    }
+}

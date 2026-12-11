@@ -1,0 +1,74 @@
+# Local development stack: PostgreSQL + Customer Service.
+# Usage:
+#   cp .env.example .env      # then edit .env and set strong passwords (.env is git-ignored)
+#   docker compose up --build
+# Compose refuses to start if a required variable is missing (the ":?" syntax).
+
+name: banking-customer
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: customer-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-customerdb}
+      POSTGRES_USER: ${DB_USERNAME:?DB_USERNAME must be set in .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    ports:
+      - "127.0.0.1:5432:5432"   # bound to localhost only
+    volumes:
+      - customer-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - banking-net
+
+  customer-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: customer-service:local
+    container_name: customer-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-customerdb}
+      DB_USERNAME: ${DB_USERNAME:?DB_USERNAME must be set in .env}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+      API_ADMIN_USERNAME: ${API_ADMIN_USERNAME:?API_ADMIN_USERNAME must be set in .env}
+      API_ADMIN_PASSWORD: ${API_ADMIN_PASSWORD:?API_ADMIN_PASSWORD must be set in .env}
+      API_READER_USERNAME: ${API_READER_USERNAME:?API_READER_USERNAME must be set in .env}
+      API_READER_PASSWORD: ${API_READER_PASSWORD:?API_READER_PASSWORD must be set in .env}
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+    networks:
+      - banking-net
+
+volumes:
+  customer-pgdata:
+
+networks:
+  banking-net:
+    driver: bridge

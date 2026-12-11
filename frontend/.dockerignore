@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+.git/
+.vscode/
+.idea/
+*.log
+.env
+.env.*
+!.env.example
+k8s/
+Jenkinsfile
+Dockerfile
+.dockerignore
+README.md

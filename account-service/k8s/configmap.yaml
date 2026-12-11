@@ -1,0 +1,26 @@
+# Non-secret configuration for Account Service.
+# DB_HOST should point to the Amazon RDS PostgreSQL endpoint (created later with Terraform).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: account-service-config
+  namespace: banking
+  labels:
+    app.kubernetes.io/name: account-service
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: banking-microservices
+data:
+  DB_HOST: "account-db.example.internal"    # replace with RDS endpoint
+  DB_PORT: "5432"
+  DB_NAME: "accountdb"
+  DB_URL_PARAMS: "?sslmode=require"         # enforce TLS to the database
+  DB_POOL_MAX_SIZE: "10"
+  DB_POOL_MIN_IDLE: "2"
+  SERVER_PORT: "8080"
+  CUSTOMER_SERVICE_URL: "http://customer-service.banking.svc.cluster.local"
+  CUSTOMER_SERVICE_CONNECT_TIMEOUT: "2s"
+  CUSTOMER_SERVICE_READ_TIMEOUT: "5s"
+  ACCOUNT_MAX_TRANSACTION_AMOUNT: "1000000.00"
+  ACCOUNT_FD_MINIMUM: "1000.00"
+  APP_LOG_LEVEL: "INFO"
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: "ecs"  # JSON logs for CloudWatch / OpenSearch

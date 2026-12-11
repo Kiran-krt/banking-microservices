@@ -1,0 +1,19 @@
+# Keep the Docker build context small and free of secrets
+target/
+!target/*.jar
+.git/
+.gitignore
+.idea/
+.vscode/
+*.iml
+*.log
+.env
+.env.*
+k8s/
+scripts/
+Jenkinsfile
+docker-compose.yml
+Dockerfile
+.dockerignore
+README.md
+.mvn/wrapper/maven-wrapper.jar

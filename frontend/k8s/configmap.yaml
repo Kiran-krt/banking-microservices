@@ -1,0 +1,27 @@
+# Frontend configuration (non-secret).
+#  - BACKEND_URL:         where nginx proxies /api (the Customer Service ClusterIP service)
+#  - ACCOUNT_BACKEND_URL: where nginx proxies /api/v1/accounts (the Account Service ClusterIP service)
+#  - TRANSACTION_BACKEND_URL: where nginx proxies /api/v1/transactions (Transaction Service)
+#  - config.js:   runtime settings read by the browser; mounted over /usr/share/nginx/html/config.js
+#                 so the same image works in every environment without rebuilding.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-config
+  namespace: banking
+  labels:
+    app.kubernetes.io/name: frontend
+    app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: banking-microservices
+data:
+  BACKEND_URL: "http://customer-service.banking.svc.cluster.local"
+  ACCOUNT_BACKEND_URL: "http://account-service.banking.svc.cluster.local"
+  TRANSACTION_BACKEND_URL: "http://transaction-service.banking.svc.cluster.local"
+  config.js: |
+    // Rendered from k8s/configmap.yaml
+    window.__APP_CONFIG__ = {
+      apiBaseUrl: '',
+      accountApiBaseUrl: '',
+      transactionApiBaseUrl: '',
+      environment: 'production',
+    };

@@ -1,0 +1,11 @@
+# Keep Linux line endings for files executed inside Linux containers / Jenkins agents
+* text=auto
+*.sh       text eol=lf
+mvnw       text eol=lf
+Dockerfile text eol=lf
+Jenkinsfile text eol=lf
+*.yaml     text eol=lf
+*.yml      text eol=lf
+nginx.conf text eol=lf
+*.cmd      text eol=crlf
+*.jar      binary

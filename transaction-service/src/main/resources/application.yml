@@ -1,0 +1,100 @@
+# Transaction Service configuration.
+# All environment-specific values (DB host, credentials, API users) come from environment variables.
+# Nothing secret is stored here.
+
+spring:
+  application:
+    name: transaction-service
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:transactiondb}${DB_URL_PARAMS:}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: 10000
+      max-lifetime: 1800000
+      pool-name: transaction-hikari
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate          # schema is managed by Flyway, never by Hibernate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    default-property-inclusion: non_null
+  data:
+    web:
+      pageable:
+        max-page-size: 100
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  port: ${SERVER_PORT:8082}   # 8082 locally, next to Customer (8080) and Account (8081) Service
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+    include-message: never
+  tomcat:
+    max-http-form-post-size: 1MB
+
+app:
+  security:
+    admin-username: ${API_ADMIN_USERNAME}
+    admin-password: ${API_ADMIN_PASSWORD}
+    reader-username: ${API_READER_USERNAME}
+    reader-password: ${API_READER_PASSWORD}
+  cors:
+    # Comma-separated browser origins allowed to call the API directly, e.g. http://localhost:5173
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
+  account-service:
+    base-url: ${ACCOUNT_SERVICE_URL:http://localhost:8081}
+    # An ADMIN account in Account Service (moving money needs write access)
+    username: ${ACCOUNT_SERVICE_USERNAME}
+    password: ${ACCOUNT_SERVICE_PASSWORD}
+    connect-timeout: ${ACCOUNT_SERVICE_CONNECT_TIMEOUT:2s}
+    read-timeout: ${ACCOUNT_SERVICE_READ_TIMEOUT:10s}
+  transactions:
+    report-zone: ${TRANSACTION_REPORT_ZONE:Asia/Kolkata}
+    reconcile-lookback: ${TRANSACTION_RECONCILE_LOOKBACK:50}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true             # /actuator/health/liveness and /actuator/health/readiness
+      show-details: never
+      group:
+        readiness:
+          include: readinessState,db
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: transaction-service
+    version: '@project.version@'
+
+logging:
+  pattern:
+    correlation: '[%X{correlationId:-}] '
+  level:
+    root: INFO
+    com.banking.transaction: ${APP_LOG_LEVEL:INFO}
+    org.hibernate.SQL: WARN
